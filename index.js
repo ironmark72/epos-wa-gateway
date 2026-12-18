@@ -40,8 +40,9 @@ const {
   proto,
 } = require("baileys");
 
-const LOCK_ID = 727272002;
 const SCHEMA = (process.env.DB_SCHEMA || "tenant_ekaksh").replace(/[^a-z0-9_]/gi, "");
+// One gateway per company schema. tenant_ekaksh keeps the original number, so a deploy never runs two live copies.
+const LOCK_ID = SCHEMA === "tenant_ekaksh" ? 727272002 : 727272002 + 1 + ([...SCHEMA].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 1000003, 7));
 const EPOS_URL = (process.env.EPOS_URL || "https://epos-pi.vercel.app").replace(/\/$/, "");
 const SECRET = process.env.GATEWAY_SECRET || "";
 const GAP_MS = Math.max(2000, Number(process.env.GAP_MS) || 5000);
@@ -141,7 +142,10 @@ async function isRegistered() {
   const { rows } = await pool.query(`select value from "WaAuth" where key = 'creds'`);
   if (!rows[0]) return false;
   try {
-    return Boolean(JSON.parse(rows[0].value, BufferJSON.reviver).registered);
+    // A QR scan never sets creds.registered (only the phone-number code does), so a QR-linked
+    // phone counts as linked once pairing finished: WhatsApp wrote our account into the creds.
+    const c = JSON.parse(rows[0].value, BufferJSON.reviver);
+    return Boolean(c.registered || (c.me?.id && c.account));
   } catch {
     return false;
   }
@@ -170,7 +174,6 @@ async function start() {
       browser: Browsers.ubuntu("Ekaksh EPOS"),
       markOnlineOnConnect: false,
       syncFullHistory: false,
-      shouldSyncHistoryMessage: () => false,
       generateHighQualityLinkPreview: false,
     });
     sock = s;
@@ -267,7 +270,7 @@ async function onIncoming({ messages, type }) {
   for (const msg of messages) {
     const jid = msg.key?.remoteJid || "";
     if (msg.key?.fromMe || !jid || jid.endsWith("@g.us") || jid === "status@broadcast" || jid.endsWith("@newsletter")) continue;
-    const pnJid = jid.endsWith("@s.whatsapp.net") ? jid : msg.key?.senderPn || msg.key?.participantPn || "";
+    const pnJid = jid.endsWith("@s.whatsapp.net") ? jid : msg.key?.remoteJidAlt || msg.key?.participantAlt || msg.key?.senderPn || msg.key?.participantPn || "";
     const digits = String(pnJid).split("@")[0].split(":")[0];
     if (!/^\d{8,15}$/.test(digits)) continue;
     const text = textOf(msg);
